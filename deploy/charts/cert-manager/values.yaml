@@ -31,6 +31,9 @@ global:
   # For per-Issuer-specific labels, use the HTTP01 ingress solver podTemplate and
   # ingressTemplate fields for pod/ingress resources, or the gatewayHTTPRoute
   # solver labels field for Gateway API HTTPRoute resources.
+  # These override the chart's own labels but not podLabels, serviceLabels or
+  # serviceAccount.labels, and cannot change the selector labels on the Pods
+  # or on the Services the ServiceMonitor selects.
   commonLabels: {}
 
   # The number of old ReplicaSets to retain to allow rollback (if not set, the default Kubernetes value is set to 10).
@@ -92,10 +95,13 @@ global:
     # +docs:property
     # retryPeriod: 15s
 
-  # A Kubernetes Runtime Class to apply to ACME HTTP01 solver pods, if required. For more information, see [Runtime Class](https://kubernetes.io/docs/concepts/containers/).
+  # Default RuntimeClass for the controller, webhook, cainjector, and startup API check pods.
+  # Set `acmesolver.runtimeClassName` for ACME HTTP-01 solver pods.
+  # See [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/) for details.
   #
   # For example:
-  #   runtimeClassName: gvisor
+  #   global:
+  #     runtimeClassName: gvisor
   # +docs:property
   runtimeClassName: ""
 
@@ -114,6 +120,42 @@ crds:
   # WARNING: when the CRDs are removed, all cert-manager custom resources
   # (Certificates, Issuers, ...) will be removed too by the garbage collector.
   keep: true
+
+# +docs:section=External Issuers
+
+# Install external (out-of-tree) issuers as Helm sub-charts in place of the
+# equivalent in-tree issuers.
+#
+# Enabling an external issuer installs its sub-chart and disables the
+# corresponding in-tree controllers by passing
+# `--controllers=-certificaterequests-issuer-<name>,-certificatesigningrequests-issuer-<name>`
+# to the cert-manager controller. These are merged with any
+# `--controllers=...` flag in `extraArgs` into a single flag.
+externalIssuers:
+  # Install the external vault-issuer (https://github.com/cert-manager/vault-issuer)
+  # and disable the in-tree Vault issuer controllers.
+  #
+  # This option is experimental. vault-issuer is not yet ready for production
+  # use, and this option may change or be removed in a future release.
+  vault: false
+
+# Values passed through to the vault-issuer sub-chart when
+# `externalIssuers.vault` is true. For the available options, see
+# https://github.com/cert-manager/vault-issuer/blob/main/deploy/charts/vault-issuer/README.md
+#
+# `vault-issuer.app.issuer.clusterResourceNamespace` must equal the namespace
+# cert-manager reads ClusterIssuer Secrets from: `clusterResourceNamespace` if
+# set, otherwise the release namespace. The sub-chart defaults it to
+# `cert-manager`, so set it explicitly when installing anywhere else. The chart
+# refuses to render if the two disagree.
+#
+# For example:
+#  vault-issuer:
+#    app:
+#      logLevel: 2
+#      issuer:
+#        clusterResourceNamespace: my-cert-manager-namespace
+vault-issuer: {}
 
 # +docs:section=Controller
 
@@ -239,7 +281,11 @@ namespace: ""
 # fullnameOverride: "my-cert-manager"
 
 # Override the "cert-manager.name" value, which is used to annotate some of
-# the resources that are created by this Chart (using "app.kubernetes.io/name").
+# the resources that are created by this Chart (using "app.kubernetes.io/name"),
+# and as the prefix of the container names (for example "my-cert-manager-controller").
+# Because it is used in container names, the value must contain only lower-case
+# letters, digits and "-", and start and end with a letter or digit; it is
+# shortened as needed to keep each container name within 63 characters.
 # NOTE: There are some inconsistencies in the Helm chart when it comes to
 # these annotations (some resources use, e.g., "cainjector.name" which resolves
 # to the value "cainjector").
@@ -297,14 +343,16 @@ enableCertificateOwnerRef: false
 #    numberOfConcurrentWorkers: 200
 #    gatewayAPI:
 #      enabled: true
-#    # Feature gates as of v1.20.0. Listed with their default values.
+#    # Feature gates as of v1.21.0. Listed with their default values.
 #    # See https://cert-manager.io/docs/cli/controller/
 #    featureGates:
 #      AllAlpha: false # ALPHA - default=false
 #      AllBeta: false # BETA - default=false
 #      ACMEHTTP01IngressPathTypeExact: true # BETA - default=true
+#      ACMEUseARI: false # ALPHA - default=false
 #      ExperimentalCertificateSigningRequestControllers: false # ALPHA - default=false
 #      ExperimentalGatewayAPISupport: true # BETA - default=true
+#      ListenerSets: false # ALPHA - default=false
 #      LiteralCertificateSubject: true # BETA - default=true
 #      NameConstraints: true # BETA - default=true
 #      OtherNames: true # BETA - default=true
@@ -374,7 +422,7 @@ extraArgs: []
 #
 # extraEnv:
 #   - name: AWS_EC2_METADATA_SERVICE_ENDPOINT
-#   - value: http://127.0.0.1:9911
+#     value: http://127.0.0.1:9911
 # extraContainers:
 #   - name: rolesanywhere-credential-helper
 #     image: public.ecr.aws/rolesanywhere/credential-helper:latest
@@ -593,7 +641,8 @@ ingressShim: {}
 #            - master
 affinity: {}
 
-# A Kubernetes Runtime Class to apply to ACME HTTP01 solver pods, if required. For more information, see [Runtime Class](https://kubernetes.io/docs/concepts/containers/).
+# RuntimeClass for the controller pods. Defaults to `global.runtimeClassName`.
+# See [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/) for details.
 #
 # For example:
 #   runtimeClassName: gvisor
@@ -990,10 +1039,12 @@ webhook:
   #            - master
   affinity: {}
 
-  # A Kubernetes Runtime Class to apply to ACME HTTP01 solver pods, if required. For more information, see [Runtime Class](https://kubernetes.io/docs/concepts/containers/).
+  # RuntimeClass for the webhook pods. Defaults to `global.runtimeClassName`.
+  # See [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/) for details.
   #
   # For example:
-  #   runtimeClassName: gvisor
+  #   webhook:
+  #     runtimeClassName: gvisor
   # +docs:property
   runtimeClassName: ""
 
@@ -1382,10 +1433,12 @@ cainjector:
   #            - master
   affinity: {}
 
-  # A Kubernetes Runtime Class to apply to ACME HTTP01 solver pods, if required. For more information, see [Runtime Class](https://kubernetes.io/docs/concepts/containers/).
+  # RuntimeClass for the cainjector pods. Defaults to `global.runtimeClassName`.
+  # See [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/) for details.
   #
   # For example:
-  #   runtimeClassName: gvisor
+  #   cainjector:
+  #     runtimeClassName: gvisor
   # +docs:property
   runtimeClassName: ""
 
@@ -1522,10 +1575,12 @@ acmesolver:
     # Kubernetes imagePullPolicy on Deployment.
     pullPolicy: IfNotPresent
 
-  # A Kubernetes Runtime Class to apply to ACME HTTP01 solver pods, if required. For more information, see [Runtime Class](https://kubernetes.io/docs/concepts/containers/).
+  # RuntimeClass for the pods created to solve ACME HTTP-01 challenges.
+  # See [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/) for details.
   #
   # For example:
-  #   runtimeClassName: gvisor
+  #   acmesolver:
+  #     runtimeClassName: gvisor
   # +docs:property
   runtimeClassName: ""
 
@@ -1639,10 +1694,12 @@ startupapicheck:
   #            - master
   affinity: {}
 
-  # A Kubernetes Runtime Class to apply to ACME HTTP01 solver pods, if required. For more information, see [Runtime Class](https://kubernetes.io/docs/concepts/containers/).
+  # RuntimeClass for the startup API check pods. Defaults to `global.runtimeClassName`.
+  # See [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/) for details.
   #
   # For example:
-  #   runtimeClassName: gvisor
+  #   startupapicheck:
+  #     runtimeClassName: gvisor
   # +docs:property
   runtimeClassName: ""
 
